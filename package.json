@@ -1,0 +1,51 @@
+{
+  "name": "dsh-system-hud",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "桌面系统监控：本机电量、蓝牙 / 2.4G 设备、DSH 在线状态与正在运行的会话，点会话直接跳转",
+  "license": "MIT",
+  "author": "RSguli111",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "windows",
+    "desktop",
+    "hud",
+    "battery",
+    "bluetooth"
+  ],
+  "os": [
+    "win32"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "widget/system-hud.ps1",
+    "widget/start.vbs",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  }
+}

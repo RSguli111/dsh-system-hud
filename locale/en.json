@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "System monitor HUD",
+    "description": "A desktop and tray HUD for this PC's battery, Bluetooth and 2.4G devices, plus DSH status and running sessions; click a session to open it in DSH."
+  }
+}
