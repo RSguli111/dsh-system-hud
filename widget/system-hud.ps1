@@ -42,6 +42,8 @@ public static class HudPnp {
 
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr SetupDiGetClassDevs(ref Guid ClassGuid, IntPtr Enumerator, IntPtr hwndParent, uint Flags);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "SetupDiGetClassDevsW")]
+    static extern IntPtr SetupDiGetClassDevsAll(IntPtr ClassGuid, IntPtr Enumerator, IntPtr hwndParent, uint Flags);
     [DllImport("setupapi.dll", SetLastError = true)]
     static extern bool SetupDiEnumDeviceInfo(IntPtr DeviceInfoSet, uint MemberIndex, ref SP_DEVINFO_DATA DeviceInfoData);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -110,6 +112,38 @@ public static class HudPnp {
         return list;
     }
 
+    public static List<HudDev> BluetoothBatteries() {
+        var list = new List<HudDev>();
+        IntPtr set = SetupDiGetClassDevsAll(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0x06);
+        if (set == IntPtr.Zero || set == new IntPtr(-1)) return list;
+        try {
+            var data = new SP_DEVINFO_DATA();
+            data.cbSize = (uint)Marshal.SizeOf(data);
+            uint index = 0;
+            while (SetupDiEnumDeviceInfo(set, index, ref data)) {
+                index++;
+                int bat = Battery(set, ref data);
+                if (bat < 0 || bat > 100) continue;
+                var sb = new StringBuilder(1024);
+                uint req;
+                if (!SetupDiGetDeviceInstanceId(set, ref data, sb, 1024, out req)) continue;
+                var dev = new HudDev();
+                dev.Kind = "btbat";
+                dev.InstanceId = sb.ToString();
+                dev.Name = Text(set, ref data, K_FRIENDLY);
+                if (dev.Name == null) dev.Name = Text(set, ref data, K_DESC);
+                dev.BusDesc = Text(set, ref data, K_BUSDESC);
+                dev.Battery = bat;
+                list.Add(dev);
+                data = new SP_DEVINFO_DATA();
+                data.cbSize = (uint)Marshal.SizeOf(data);
+            }
+        } finally {
+            SetupDiDestroyDeviceInfoList(set);
+        }
+        return list;
+    }
+
     public static List<HudDev> Bluetooth() { return List(BtClass, "bt"); }
     public static List<HudDev> Usb() { return List(UsbClass, "usb"); }
 }
@@ -153,6 +187,10 @@ $script:Expanded = $false
 $script:Pinned = $false
 $script:CollapseAt = 0
 $script:DeviceLabels = @{}
+$script:BtKnown = @{}
+$script:BtReady = $false
+$script:RfKnown = @{}
+$script:RfReady = $false
 $script:CardList = @()
 
 if (-not (Test-Path -LiteralPath $script:StateDir)) {
@@ -367,7 +405,7 @@ function New-HeaderPill([string]$title, [string]$accent, $card) {
     return $pill
 }
 
-function New-DeviceRow([string]$avatar, [string]$avatarColor, [string]$title, [string]$subtitle, [int]$pct, [string]$rightText) {
+function New-DeviceRow([string]$avatar, [string]$avatarColor, [string]$title, [string]$subtitle, [int]$pct, [string]$rightText, [bool]$newlyConnected = $false) {
     $grid = [System.Windows.Controls.Grid]::new()
     $grid.VerticalAlignment = 'Center'
     $c0 = [System.Windows.Controls.ColumnDefinition]::new(); $c0.Width = 'Auto'
@@ -403,6 +441,37 @@ function New-DeviceRow([string]$avatar, [string]$avatarColor, [string]$title, [s
     $pill.Margin = [System.Windows.Thickness]::new(0, 0, 0, 5)
     $pill.Add_MouseEnter({ param($sender, $e) $sender.Background = Brush '#C8101419' })
     $pill.Add_MouseLeave({ param($sender, $e) $sender.Background = Brush '#B0101419' })
+
+    if ($newlyConnected) {
+        $pill.Opacity = 0
+        $fade = New-Object System.Windows.Media.Animation.DoubleAnimation
+        $fade.From = 0.0
+        $fade.To = 1.0
+        $fade.Duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(360))
+        $pill.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fade)
+        $shadow = $pill.Effect
+        if ($shadow) {
+            $shadow.Color = [System.Windows.Media.Color]::FromArgb(255, 74, 222, 128)
+            $glow = New-Object System.Windows.Media.Animation.DoubleAnimation
+            $glow.From = 0.95
+            $glow.To = 0.35
+            $glow.Duration = [System.Windows.Duration]::new([TimeSpan]::FromSeconds(2.2))
+            $shadow.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty, $glow)
+        }
+        $pctBlock.Text = '已连接'
+        $pctBlock.Foreground = Brush '#4ADE80'
+        $timer = New-Object System.Windows.Threading.DispatcherTimer
+        $timer.Interval = [TimeSpan]::FromSeconds(2.6)
+        $timer.Tag = [pscustomobject]@{ Block = $pctBlock; Text = $rightText; Pct = $pct }
+        $timer.Add_Tick({
+            param($sender, $e)
+            $sender.Stop()
+            $info = $sender.Tag
+            $info.Block.Text = $info.Text
+            $info.Block.Foreground = Brush (BatteryColor $info.Pct)
+        })
+        $timer.Start()
+    }
     return $pill
 }
 
@@ -412,7 +481,7 @@ function New-EmptyRow([string]$text) {
     return $tb
 }
 
-function New-SessionRow($session) {
+function New-SessionRow($session, [string]$statusOverride = '') {
     $grid = [System.Windows.Controls.Grid]::new()
     $grid.VerticalAlignment = 'Center'
     $c0 = [System.Windows.Controls.ColumnDefinition]::new(); $c0.Width = 'Auto'
@@ -449,7 +518,13 @@ function New-SessionRow($session) {
     [System.Windows.Controls.Grid]::SetColumn($text, 1)
     $grid.Children.Add($text) | Out-Null
 
-    $statusText = if ($session.running) { New-Text '运行中' 9 '#4ADE80' 'SemiBold' } else { New-Text (Relative-Time ([int64]$session.updatedAt)) 8.5 '#7C899B' }
+    if ($statusOverride) {
+        $statusText = New-Text $statusOverride 8.5 '#8B97A8'
+    } elseif ($session.running) {
+        $statusText = New-Text '运行中' 9 '#4ADE80' 'SemiBold'
+    } else {
+        $statusText = New-Text (Relative-Time ([int64]$session.updatedAt)) 8.5 '#7C899B'
+    }
     $statusText.HorizontalAlignment = 'Right'
     $statusText.VerticalAlignment = 'Center'
     $statusText.TextTrimming = 'None'
@@ -462,13 +537,11 @@ function New-SessionRow($session) {
     $pill.Cursor = [System.Windows.Input.Cursors]::Hand
     $pill.Tag = [string]$session.id
     $pill.Add_MouseEnter({ param($sender, $e) $sender.Background = Brush '#C8101419' })
-    $pill.Add_MouseLeave({
-        param($sender, $e)
-        $sender.Background = Brush '#B0101419'
-    })
+    $pill.Add_MouseLeave({ param($sender, $e) $sender.Background = Brush '#B0101419' })
     $pill.Add_MouseLeftButtonUp({ param($sender, $e) Jump-Session ([string]$sender.Tag) })
     return $pill
 }
+
 
 function New-BatteryBody($card) {
     $grid = [System.Windows.Controls.Grid]::new()
@@ -587,7 +660,7 @@ function New-DshBody($card) {
     $scroll = [System.Windows.Controls.ScrollViewer]::new()
     $scroll.VerticalScrollBarVisibility = 'Hidden'
     $scroll.HorizontalScrollBarVisibility = 'Disabled'
-    $scroll.MaxHeight = 240
+    $scroll.MaxHeight = 190
     $scroll.HorizontalContentAlignment = 'Stretch'
     $script:SessionList = [System.Windows.Controls.StackPanel]::new()
     $script:SessionList.HorizontalAlignment = 'Stretch'
@@ -648,38 +721,74 @@ function Update-PcCard {
 }
 
 function Update-DevicesCard {
+    $batMap = @{}
+    $batNames = @{}
+    try {
+        foreach ($b in @([HudPnp]::BluetoothBatteries())) {
+            $bmac = ''
+            if ($b.InstanceId -match 'DEV_([0-9A-Fa-f]{12})') { $bmac = $Matches[1].ToUpperInvariant() }
+            elseif ($b.InstanceId -match '&([0-9A-Fa-f]{12})(?:_|$)') { $bmac = $Matches[1].ToUpperInvariant() }
+            if (-not $bmac) { continue }
+            if ($b.Battery -ge 0 -and $b.Battery -le 100) {
+                $batMap[$bmac] = [int]$b.Battery
+                if ($b.Name) { $batNames[$bmac] = [string]$b.Name }
+            }
+        }
+    } catch {
+        Write-HudLog ('蓝牙电量读取失败: ' + $_.Exception.Message)
+    }
+
     $bt = @()
     try {
         $devices = @([HudPnp]::Bluetooth())
         $seen = @{}
         foreach ($d in $devices) {
             if (-not ($d.InstanceId -like 'BTHENUM\DEV_*' -or $d.InstanceId -like 'BTHLE\DEV_*')) { continue }
-            $name = [string]$d.Name
-            if (-not $name) { $name = [string]$d.BusDesc }
-            $name = $name -replace '\s*(Avrcp 传输|Avrcp Transport|设备标识服务|Device Identification).*$', ''
-            $name = $name.Trim()
-            if (-not $name) { continue }
             $mac = ''
             if ($d.InstanceId -match 'DEV_([0-9A-Fa-f]{12})') { $mac = $Matches[1].ToUpperInvariant() }
             $key = if ($mac) { $mac } else { $d.InstanceId }
-            if ($seen.ContainsKey($key)) {
-                $idx = $seen[$key]
-                $dupBat = [int]$d.Battery
-                if ($dupBat -ge 0 -and $dupBat -le 100 -and $bt[$idx].Battery -lt 0) { $bt[$idx].Battery = $dupBat }
-                continue
-            }
-            $seen[$key] = $bt.Count
-            $battery = [int]$d.Battery
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $name = [string]$d.Name
+            if (-not $name) { $name = [string]$d.BusDesc }
+            if (-not $name -and $mac -and $batNames.ContainsKey($mac)) { $name = $batNames[$mac] }
+            $name = $name -replace '\s*(Hands-Free AG|Hands-Free|Avrcp 传输|Avrcp Transport|设备标识服务|Device Identification).*$', ''
+            $name = $name.Trim()
+            if (-not $name) { continue }
+            $battery = if ($mac -and $batMap.ContainsKey($mac)) { $batMap[$mac] } else { [int]$d.Battery }
             if ($battery -lt 0 -or $battery -gt 100) { $battery = -1 }
+            $isNew = ($script:BtReady -and $mac -and -not $script:BtKnown.ContainsKey($mac))
             $bt += [pscustomobject]@{
+                Mac = $mac
                 Name = $name
                 Brand = (Get-Brand $name '')
                 Battery = $battery
+                New = [bool]$isNew
+            }
+        }
+        foreach ($bmac in @($batMap.Keys)) {
+            if ($seen.ContainsKey($bmac)) { continue }
+            $name = [string]$batNames[$bmac]
+            $name = $name -replace '\s*(Hands-Free AG|Hands-Free|Avrcp 传输|Avrcp Transport).*$', ''
+            $name = $name.Trim()
+            if (-not $name) { continue }
+            $isNew = ($script:BtReady -and -not $script:BtKnown.ContainsKey($bmac))
+            $bt += [pscustomobject]@{
+                Mac = $bmac
+                Name = $name
+                Brand = (Get-Brand $name '')
+                Battery = $batMap[$bmac]
+                New = [bool]$isNew
             }
         }
     } catch {
         Write-HudLog ('蓝牙枚举失败: ' + $_.Exception.Message)
     }
+    $nowKnown = @{}
+    foreach ($item in $bt) { if ($item.Mac) { $nowKnown[$item.Mac] = $true } }
+    $script:BtKnown = $nowKnown
+    $script:BtReady = $true
+
     $rf = @()
     try {
         $btKeys = @{}
@@ -711,11 +820,21 @@ function Update-DevicesCard {
             }
             $title = if ($model) { $model } else { $desc }
             $sub = if ($model) { '{0} · 2.4G 无线' -f $brand } else { '{0} · 2.4G 无线 · {1}' -f $brand, $desc }
-            $rf += [pscustomobject]@{ Name = $title; Brand = $brand; Desc = $desc; Sub = $sub; Battery = -1 }
+            $isNew = ($script:RfReady -and -not $script:RfKnown.ContainsKey($d.InstanceId))
+            $rf += [pscustomobject]@{
+                Name = $title
+                Sub = $sub
+                Key = $d.InstanceId
+                New = [bool]$isNew
+            }
         }
     } catch {
         Write-HudLog ('2.4G 枚举失败: ' + $_.Exception.Message)
     }
+    $nowKnown = @{}
+    foreach ($item in $rf) { $nowKnown[$item.Key] = $true }
+    $script:RfKnown = $nowKnown
+    $script:RfReady = $true
 
     $script:BtList.Children.Clear()
     if ($bt.Count -eq 0) {
@@ -724,7 +843,7 @@ function Update-DevicesCard {
         foreach ($item in $bt) {
             $initial = if ($item.Brand.Length -gt 0) { $item.Brand.Substring(0, 1) } else { 'B' }
             $right = if ($item.Battery -ge 0) { '{0}%' -f $item.Battery } else { '未上报' }
-            $script:BtList.Children.Add((New-DeviceRow $initial '#5AD1FF' $item.Name ('{0} · 已连接' -f $item.Brand) $item.Battery $right)) | Out-Null
+            $script:BtList.Children.Add((New-DeviceRow $initial '#5AD1FF' $item.Name ('{0} · 已连接' -f $item.Brand) $item.Battery $right $item.New)) | Out-Null
         }
     }
     $script:RfList.Children.Clear()
@@ -732,7 +851,7 @@ function Update-DevicesCard {
         $script:RfList.Children.Add((New-EmptyRow '没有检测到 2.4G 接收器')) | Out-Null
     } else {
         foreach ($item in $rf) {
-            $script:RfList.Children.Add((New-DeviceRow '2.4' '#A78BFA' $item.Name $item.Sub -1 '未上报')) | Out-Null
+            $script:RfList.Children.Add((New-DeviceRow '2.4' '#A78BFA' $item.Name $item.Sub -1 '未上报' $item.New)) | Out-Null
         }
     }
     $script:DevicesCard.Badge.Text = ('{0} + {1}' -f $bt.Count, $rf.Count)
@@ -767,23 +886,35 @@ function Update-DshCard {
     $script:DshDot.Fill = Brush '#4ADE80'
     $script:DshStateText.Text = 'DSH 在线'
     $script:BtnLaunch.Visibility = 'Collapsed'
+
     $all = @($state.sessions | Where-Object { $null -ne $_ })
     $visible = @($all | Where-Object { $_.origin -ne 'subagent' -and -not $_.blank })
-    $running = @($visible | Where-Object { $_.running })
-    $sorted = @($visible | Sort-Object -Property @{ Expression = 'running'; Descending = $true }, @{ Expression = 'updatedAt'; Descending = $true })
+    $running = @($visible | Where-Object { $_.running } | Sort-Object -Property @{ Expression = 'updatedAt'; Descending = $true })
+    $done = @($visible | Where-Object { -not $_.running } | Sort-Object -Property @{ Expression = 'updatedAt'; Descending = $true })
+
     $script:DshMeta.Text = ('{0} 个会话 · {1} 运行中' -f $visible.Count, $running.Count)
     $script:DshCard.Badge.Text = ('{0} 运行中' -f $running.Count)
-    if ($sorted.Count -eq 0) {
-        $script:SessionList.Children.Add((New-EmptyRow '还没有会话。')) | Out-Null
-    } else {
-        $limit = [Math]::Min(5, $sorted.Count)
-        for ($i = 0; $i -lt $limit; $i++) {
-            $script:SessionList.Children.Add((New-SessionRow $sorted[$i])) | Out-Null
-        }
+
+    $added = 0
+    foreach ($session in $running) {
+        $script:SessionList.Children.Add((New-SessionRow $session)) | Out-Null
+        $added++
     }
+    if ($done.Count -gt 0) {
+        $last = $done[0]
+        $status = '已完成'
+        if ($last.updatedAt) { $status = '已完成 · ' + (Relative-Time ([int64]$last.updatedAt)) }
+        $script:SessionList.Children.Add((New-SessionRow $last $status)) | Out-Null
+        $added++
+    }
+    if ($added -eq 0) {
+        $script:SessionList.Children.Add((New-EmptyRow '没有正在运行的会话。')) | Out-Null
+    }
+
     $clientOk = ($state.clientPolls -gt 0) -and (([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [int64]$state.lastClientPollAt) -lt 25000)
     $script:ChannelText.Text = if ($clientOk) { '跳转通道已连接' } else { '跳转通道未连接 · 刷新 DSH 页面' }
 }
+
 
 function Jump-Session([string]$sessionId) {
     if ([string]::IsNullOrWhiteSpace($sessionId)) { return }
@@ -980,7 +1111,7 @@ $workH = $work.Height / $scale
 
 $batteryCard = New-CardWindow 'battery' '本机电量' '#5AD1FF' 292 96
 $devicesCard = New-CardWindow 'devices' '设备' '#A78BFA' 322 316
-$dshCard = New-CardWindow 'dsh' 'DSH 会话' '#4ADE80' 362 358
+$dshCard = New-CardWindow 'dsh' 'DSH 会话' '#4ADE80' 362 300
 $script:BatteryCard = $batteryCard
 $script:DevicesCard = $devicesCard
 $script:DshCard = $dshCard
