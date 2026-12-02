@@ -2,7 +2,7 @@
 
 A desktop HUD for DeepSeek Harness on Windows: PC battery, Bluetooth / 2.4G devices, and the sessions that are running — click a session to open it in DSH.
 
-Windows 10/11 桌面上常驻一条细条，鼠标靠近展开三组独立的小胶囊：本机电量、蓝牙 / 2.4G 设备、DSH 在线状态与正在运行的会话。点会话行会直接切换到对应的 DSH 会话。
+Windows 10/11 桌面上常驻一条细条，鼠标靠近展开三组独立的小胶囊：本机电量、蓝牙 / 2.4G 设备、DSH 在线状态、正在运行的会话和最近完成的一条。点会话行会直接切换到对应的 DSH 会话。
 
 > Windows 10/11 · DeepSeek Harness 0.2+ · PowerShell 5.1（系统自带）· 无第三方运行时依赖
 
@@ -17,6 +17,7 @@ Windows 10/11 桌面上常驻一条细条，鼠标靠近展开三组独立的小
 - **半透明胶囊**：没有整块卡片背景，每一行都是带细边框和轻阴影的胶囊，桌面/壁纸会透出来。
 - **DSH 跳转**：Host 通过 SSE 推送「打开某个会话」，网页端 Client 调 `uiWorkspace.openSession`。DSH 窗口在后台也能立即切换。
 - **低开销**：硬件枚举走 SetupAPI，不走 `Get-PnpDeviceProperty`；刷新不会卡界面。
+- **连接动画**：蓝牙 / 2.4G 设备新出现时，该行淡入并闪一下绿色光晕，右侧短暂显示「已连接」。
 - **托盘常驻**：显示 / 收起、立即刷新、开机自启、退出。
 
 ## 安装
@@ -82,17 +83,19 @@ DSH Host 插件 (index.js)
 
 桌面组件 (widget/system-hud.ps1)
   ├─ WPF 多窗口 + 胶囊样式
-  ├─ SetupAPI 枚举蓝牙 / USB 设备
+  ├─ SetupAPI 枚举蓝牙 / USB 设备（蓝牙电量读 HFP AG 节点）
   ├─ Win32_Battery 读本机电量
   └─ 托盘图标、心跳、位置持久化
 ```
 
 硬件枚举不经过 `Get-PnpDeviceProperty`，因为它在这个场景里一次要几秒；直接调 `SetupDiGetDeviceProperty` 是毫秒级。
 
+蓝牙电量通常不在 `BTHENUM\DEV_*` 这个「设备」节点上，而在 `Hands-Free AG` 节点（`BTHENUM\{0000111E-...}`）的 `DEVPKEY_Bluetooth_Battery` 里。组件会遍历所有 PnP 节点，按 MAC 合并电量。
+
 ## 已知限制
 
 1. **蓝牙电量取决于设备是否向 Windows 上报。**
-   只有暴露 `DEVPKEY_Bluetooth_Battery` 的设备才会显示百分比；不少耳机/手柄不会上报，此时显示「未上报」。
+   很多耳机把电量写在 Hands-Free AG 设备节点上，本项目会遍历所有 PnP 节点并按 MAC 合并；完全不暴露该属性的设备才显示「未上报」。
 2. **2.4G 电量没有通用标准。**
    鼠标/键盘的 2.4G 接收器通常只走厂商私有 HID 协议；没有协议时显示「未上报」。本项目的示例设备（狼蛛 SC650，VID/PID `1D57:FA60`）就属于这种情况。
 3. **细条固定在主屏右侧且始终置顶**，可能压住其他软件右边缘 16px。
