@@ -15,6 +15,7 @@ Windows 10/11 桌面上常驻一条细条，鼠标靠近展开三组独立的小
 - **三组独立胶囊**：电量、设备、DSH 会话各自是独立窗口，可分别拖动，位置写入 `layout.json`。
 - **贴边自动收起**：右侧常驻一条 16px 细条；鼠标靠近展开，移开约 0.7 秒收回。
 - **半透明胶囊**：没有整块卡片背景，每一行都是带细边框和轻阴影的胶囊，桌面/壁纸会透出来。
+- **只显示在线设备**：蓝牙列表用 WinRT `BluetoothDevice.ConnectionStatus` 过滤，配对过但没连上的设备（包括连接记录）不会出现；2.4G 只显示当前插着的接收器。
 - **DSH 跳转**：Host 通过 SSE 推送「打开某个会话」，网页端 Client 调 `uiWorkspace.openSession`。DSH 窗口在后台也能立即切换。
 - **低开销**：硬件枚举走 SetupAPI，不走 `Get-PnpDeviceProperty`；刷新不会卡界面。
 - **连接动画**：蓝牙 / 2.4G 设备新出现时，该行淡入并闪一下绿色光晕，右侧短暂显示「已连接」。
@@ -84,6 +85,7 @@ DSH Host 插件 (index.js)
 桌面组件 (widget/system-hud.ps1)
   ├─ WPF 多窗口 + 胶囊样式
   ├─ SetupAPI 枚举蓝牙 / USB 设备（蓝牙电量读 HFP AG 节点）
+  ├─ WinRT BluetoothDevice.ConnectionStatus 过滤未连接设备
   ├─ Win32_Battery 读本机电量
   └─ 托盘图标、心跳、位置持久化
 ```

@@ -211,6 +211,49 @@ function Write-HudLog([string]$message) {
     } catch { }
 }
 
+$script:BtWinRtReady = $false
+$script:AsTaskGeneric = $null
+try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $script:AsTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    })[0]
+    [Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumeration, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Devices.Bluetooth.BluetoothDevice, Windows.Devices.Bluetooth, ContentType = WindowsRuntime] | Out-Null
+    if ($script:AsTaskGeneric) { $script:BtWinRtReady = $true }
+} catch { }
+
+function Await-WinRt($operation, $resultType) {
+    $asTask = $script:AsTaskGeneric.MakeGenericMethod($resultType)
+    $netTask = $asTask.Invoke($null, @($operation))
+    if (-not $netTask.Wait(2500)) { throw 'timeout' }
+    return $netTask.Result
+}
+
+function Get-ConnectedBluetoothMacs {
+    if (-not $script:BtWinRtReady) { return $null }
+    $map = @{}
+    try {
+        $selector = [Windows.Devices.Bluetooth.BluetoothDevice]::GetDeviceSelectorFromPairingState($true)
+        $infos = Await-WinRt ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector)) ([Windows.Devices.Enumeration.DeviceInformationCollection])
+        foreach ($info in $infos) {
+            try {
+                $dev = Await-WinRt ([Windows.Devices.Bluetooth.BluetoothDevice]::FromIdAsync($info.Id)) ([Windows.Devices.Bluetooth.BluetoothDevice])
+                if ($dev) {
+                    if ("$($dev.ConnectionStatus)" -eq 'Connected') {
+                        $mac = $dev.BluetoothAddress.ToString('X12')
+                        if ($mac) { $map[$mac] = $true }
+                    }
+                    $dev.Dispose()
+                }
+            } catch { }
+        }
+        return $map
+    } catch {
+        return $null
+    }
+}
+
 function Brush([string]$hex) {
     return (New-Object System.Windows.Media.BrushConverter).ConvertFromString($hex)
 }
@@ -723,6 +766,7 @@ function Update-PcCard {
 function Update-DevicesCard {
     $batMap = @{}
     $batNames = @{}
+    $connectedMap = Get-ConnectedBluetoothMacs
     try {
         foreach ($b in @([HudPnp]::BluetoothBatteries())) {
             $bmac = ''
@@ -746,6 +790,7 @@ function Update-DevicesCard {
             if (-not ($d.InstanceId -like 'BTHENUM\DEV_*' -or $d.InstanceId -like 'BTHLE\DEV_*')) { continue }
             $mac = ''
             if ($d.InstanceId -match 'DEV_([0-9A-Fa-f]{12})') { $mac = $Matches[1].ToUpperInvariant() }
+            if ($null -ne $connectedMap -and -not ($mac -and $connectedMap.ContainsKey($mac))) { continue }
             $key = if ($mac) { $mac } else { $d.InstanceId }
             if ($seen.ContainsKey($key)) { continue }
             $seen[$key] = $true
@@ -767,6 +812,7 @@ function Update-DevicesCard {
             }
         }
         foreach ($bmac in @($batMap.Keys)) {
+            if ($null -ne $connectedMap -and -not $connectedMap.ContainsKey($bmac)) { continue }
             if ($seen.ContainsKey($bmac)) { continue }
             $name = [string]$batNames[$bmac]
             $name = $name -replace '\s*(Hands-Free AG|Hands-Free|Avrcp 传输|Avrcp Transport).*$', ''
