@@ -183,8 +183,13 @@ $script:LogPath = Join-Path $script:StateDir 'widget.log'
 $script:LayoutPath = Join-Path $script:StateDir 'layout.json'
 $script:LabelPath = Join-Path $script:StateDir 'devices.json'
 $script:Exiting = $false
-$script:Expanded = $false
+$script:ActiveCard = $null
+$script:LastCard = 'battery'
 $script:Pinned = $false
+$script:CardHandles = @{}
+$script:RailHandle = [IntPtr]::Zero
+$script:RailSegments = @{}
+$script:RailDots = @{}
 $script:CollapseAt = 0
 $script:DeviceLabels = @{}
 $script:BtKnown = @{}
@@ -1066,41 +1071,82 @@ function Save-Layout {
     } catch { }
 }
 
-function Test-CursorOverApp {
+function Get-CursorOverInfo {
     $p = New-Object HudNative+POINT
-    if (-not [HudNative]::GetCursorPos([ref]$p)) { return $false }
+    if (-not [HudNative]::GetCursorPos([ref]$p)) { return $null }
     $h = [HudNative]::WindowFromPoint($p)
-    if ($h -eq [IntPtr]::Zero) { return $false }
+    if ($h -eq [IntPtr]::Zero) { return $null }
     $root = [HudNative]::GetAncestor($h, 2)
     if ($root -eq [IntPtr]::Zero) { $root = $h }
     $proc = [uint32]0
     [void][HudNative]::GetWindowThreadProcessId($root, [ref]$proc)
-    return ($proc -eq [uint32]$script:MyPid)
+    if ($proc -ne [uint32]$script:MyPid) { return $null }
+    if ($script:RailHandle -ne [IntPtr]::Zero -and $root -eq $script:RailHandle) {
+        return [pscustomobject]@{ Kind = 'rail'; Id = '' }
+    }
+    foreach ($key in @($script:CardHandles.Keys)) {
+        if ($script:CardHandles[$key] -eq $root) {
+            return [pscustomobject]@{ Kind = 'card'; Id = [string]$key }
+        }
+    }
+    return [pscustomobject]@{ Kind = 'own'; Id = '' }
 }
 
-function Show-Cards {
-    if ($script:Expanded) { return }
-    foreach ($card in $script:CardList) {
-        if (-not $card.Window.IsVisible) { $card.Window.Show() }
+function Update-RailHighlight([string]$id) {
+    foreach ($key in @('battery', 'devices', 'dsh')) {
+        $seg = $script:RailSegments[$key]
+        $dot = $script:RailDots[$key]
+        if (-not $seg -or -not $dot) { continue }
+        if ($key -eq $id) {
+            $seg.Background = Brush '#2EFFFFFF'
+            $dot.Width = 9
+            $dot.Height = 9
+            $dot.Opacity = 1.0
+        } else {
+            $seg.Background = Brush 'Transparent'
+            $dot.Width = 7
+            $dot.Height = 7
+            $dot.Opacity = 0.6
+        }
     }
-    $script:Expanded = $true
+}
+
+function Show-Card([string]$id, [bool]$pin = $false) {
+    if (-not $id) { return }
+    $script:Pinned = $pin
+    foreach ($card in $script:CardList) {
+        if ($card.Id -eq $id) {
+            if (-not $card.Window.IsVisible) { $card.Window.Show() }
+            try {
+                $helper = New-Object System.Windows.Interop.WindowInteropHelper($card.Window)
+                $script:CardHandles[$card.Id] = $helper.Handle
+            } catch { }
+        } else {
+            $card.Window.Hide()
+        }
+    }
+    $script:ActiveCard = $id
+    $script:LastCard = $id
+    $script:CollapseAt = 0
+    Update-RailHighlight $id
 }
 
 function Hide-Cards {
-    if (-not $script:Expanded) { return }
     foreach ($card in $script:CardList) {
         $card.Window.Hide()
     }
-    $script:Expanded = $false
+    $script:ActiveCard = $null
     $script:Pinned = $false
+    $script:CollapseAt = 0
+    Update-RailHighlight ''
 }
 
 function Toggle-Cards {
-    if ($script:Expanded) {
+    if ($script:ActiveCard) {
         Hide-Cards
     } else {
-        $script:Pinned = $true
-        Show-Cards
+        $id = if ($script:LastCard) { $script:LastCard } else { 'battery' }
+        Show-Card $id $true
     }
 }
 
@@ -1173,16 +1219,17 @@ $devicesCard.Body.Content = New-DevicesBody $devicesCard
 $dshCard.Body.Content = New-DshBody $dshCard
 
 # 右侧常驻细条
+# 右侧常驻细条：三段，各对应一张卡
 $railXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Width="16" Height="200" WindowStyle="None" ResizeMode="NoResize"
+        Width="18" Height="176" WindowStyle="None" ResizeMode="NoResize"
         ShowInTaskbar="False" Topmost="True" AllowsTransparency="False" Background="#01000000">
   <shell:WindowChrome.WindowChrome>
     <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="0" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
   </shell:WindowChrome.WindowChrome>
-  <Border CornerRadius="7" BorderBrush="#66FFFFFF" BorderThickness="1">
+  <Border CornerRadius="9" BorderBrush="#66FFFFFF" BorderThickness="1">
     <Border.Background>
       <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
         <GradientStop Color="#CC22C7F2" Offset="0"/>
@@ -1190,11 +1237,16 @@ $railXaml = @"
         <GradientStop Color="#CC3EDC9A" Offset="1"/>
       </LinearGradientBrush>
     </Border.Background>
-    <StackPanel VerticalAlignment="Center">
-      <TextBlock Text="‹" FontSize="13" FontWeight="Bold" Foreground="#F2FFFFFF" HorizontalAlignment="Center" Margin="0,0,0,4"/>
-      <Ellipse Width="4" Height="4" Fill="#F2FFFFFF" Margin="0,5,0,5" HorizontalAlignment="Center"/>
-      <Ellipse Width="4" Height="4" Fill="#E6FFFFFF" Margin="0,5,0,5" HorizontalAlignment="Center"/>
-      <Ellipse Width="4" Height="4" Fill="#D9FFFFFF" Margin="0,5,0,5" HorizontalAlignment="Center"/>
+    <StackPanel VerticalAlignment="Center" Margin="0,6,0,6">
+      <Border x:Name="SegBattery" Height="50" Margin="2" Background="Transparent" CornerRadius="7" ToolTip="本机电量">
+        <Ellipse x:Name="DotBattery" Width="8" Height="8" Fill="#5AD1FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <Border x:Name="SegDevices" Height="50" Margin="2" Background="Transparent" CornerRadius="7" ToolTip="设备">
+        <Ellipse x:Name="DotDevices" Width="8" Height="8" Fill="#A78BFA" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <Border x:Name="SegDsh" Height="50" Margin="2" Background="Transparent" CornerRadius="7" ToolTip="DSH 会话">
+        <Ellipse x:Name="DotDsh" Width="8" Height="8" Fill="#4ADE80" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
     </StackPanel>
   </Border>
 </Window>
@@ -1202,8 +1254,8 @@ $railXaml = @"
 $railReader = New-Object System.Xml.XmlNodeReader ([xml]$railXaml)
 $script:RailWindow = [Windows.Markup.XamlReader]::Load($railReader)
 $script:RailWindow.Title = '系统监控'
-$script:RailWindow.Left = $workW - 16
-$script:RailWindow.Top = ($workH - 200) / 2
+$script:RailWindow.Left = $workW - 18
+$script:RailWindow.Top = ($workH - 176) / 2
 $script:RailWindow.ShowActivated = $false
 $script:RailWindow.Add_SourceInitialized({
     param($sender, $e)
@@ -1213,7 +1265,27 @@ $script:RailWindow.Add_SourceInitialized({
         [void][HudNative]::DwmSetWindowAttribute($helper.Handle, 33, [ref]$round, 4)
     } catch { }
 })
-$script:RailWindow.Add_MouseEnter({ Show-Cards })
+
+$script:RailSegments = @{
+    battery = $script:RailWindow.FindName('SegBattery')
+    devices = $script:RailWindow.FindName('SegDevices')
+    dsh = $script:RailWindow.FindName('SegDsh')
+}
+$script:RailDots = @{
+    battery = $script:RailWindow.FindName('DotBattery')
+    devices = $script:RailWindow.FindName('DotDevices')
+    dsh = $script:RailWindow.FindName('DotDsh')
+}
+$script:RailSegments['battery'].Add_MouseEnter({ Show-Card 'battery' })
+$script:RailSegments['devices'].Add_MouseEnter({ Show-Card 'devices' })
+$script:RailSegments['dsh'].Add_MouseEnter({ Show-Card 'dsh' })
+
+$railHelper = New-Object System.Windows.Interop.WindowInteropHelper($script:RailWindow)
+[void]$railHelper.EnsureHandle()
+$script:RailHandle = $railHelper.Handle
+Update-RailHighlight ''
+
+
 
 # 托盘
 $bmp = New-Object System.Drawing.Bitmap 32, 32
@@ -1278,10 +1350,13 @@ $script:HoverTimer = New-Object System.Windows.Threading.DispatcherTimer
 $script:HoverTimer.Interval = [TimeSpan]::FromMilliseconds(180)
 $script:HoverTimer.Add_Tick({
     try {
-        if (Test-CursorOverApp) {
+        $info = Get-CursorOverInfo
+        if ($info) {
             $script:CollapseAt = 0
-            if (-not $script:Expanded) { Show-Cards }
-        } elseif ($script:Expanded -and -not $script:Pinned) {
+            if ($info.Kind -eq 'card' -and $script:ActiveCard -ne $info.Id) {
+                Show-Card $info.Id
+            }
+        } elseif ($script:ActiveCard -and -not $script:Pinned) {
             if ($script:CollapseAt -eq 0) {
                 $script:CollapseAt = [Environment]::TickCount + 700
             } elseif ([Environment]::TickCount -ge $script:CollapseAt) {
