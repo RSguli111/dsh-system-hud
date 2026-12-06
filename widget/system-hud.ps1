@@ -615,8 +615,8 @@ function New-BatteryBody($card) {
     $grid.Children.Add($left) | Out-Null
 
     $script:PcPercent = New-Text '--' 27 '#EAF1F8' 'Light'
-    $script:PcPercent.MinWidth = 74
-    $script:PcPercent.Margin = [System.Windows.Thickness]::new(14, 0, 10, 0)
+    $script:PcPercent.MinWidth = 64
+    $script:PcPercent.Margin = [System.Windows.Thickness]::new(8, 0, 6, 0)
     $script:PcPercent.VerticalAlignment = 'Center'
     $script:PcPercent.TextTrimming = 'None'
     [System.Windows.Controls.Grid]::SetColumn($script:PcPercent, 1)
@@ -626,7 +626,7 @@ function New-BatteryBody($card) {
     $right.VerticalAlignment = 'Center'
     $script:PcState = New-Text '正在读取' 9.5 '#8B97A8' 'SemiBold'
     $track = [System.Windows.Controls.Border]::new()
-    $track.Width = 110
+    $track.Width = 90
     $track.Height = 5
     $track.CornerRadius = [System.Windows.CornerRadius]::new(2.5)
     $track.Background = Brush '#26FFFFFF'
@@ -646,7 +646,7 @@ function New-BatteryBody($card) {
     [System.Windows.Controls.Grid]::SetColumn($right, 2)
     $grid.Children.Add($right) | Out-Null
 
-    $pill = New-Pill $grid 76 '#B0101419' 15
+    $pill = New-Pill $grid 76 '#B0101419' 12
     Add-DragHandle $pill $card.Window
     $card.Badge = $script:PcState
     return $pill
@@ -1210,9 +1210,10 @@ $script:DshCard = $dshCard
 $script:CardList = @($batteryCard, $devicesCard, $dshCard)
 
 $railLeft = $workW - 18
-Set-InitialPosition $batteryCard ($railLeft - 302) 124 $scale $workW $workH
-Set-InitialPosition $devicesCard ($railLeft - 332) 226 $scale $workW $workH
-Set-InitialPosition $dshCard ($railLeft - 372) 548 $scale $workW $workH
+$railTop = ($workH - 176) / 2
+Set-InitialPosition $batteryCard ($railLeft - 302) ($railTop - 15) $scale $workW $workH
+Set-InitialPosition $devicesCard ($railLeft - 332) ($railTop - 71) $scale $workW $workH
+Set-InitialPosition $dshCard ($railLeft - 372) ($railTop - 9) $scale $workW $workH
 
 $batteryCard.Body.Content = New-BatteryBody $batteryCard
 $devicesCard.Body.Content = New-DevicesBody $devicesCard
@@ -1238,13 +1239,13 @@ $railXaml = @"
       </LinearGradientBrush>
     </Border.Background>
     <StackPanel VerticalAlignment="Center" Margin="0,6,0,6">
-      <Border x:Name="SegBattery" Height="50" Margin="2" Background="Transparent" CornerRadius="7" ToolTip="本机电量">
+      <Border x:Name="SegBattery" Height="50" Margin="2" Background="Transparent" CornerRadius="7">
         <Ellipse x:Name="DotBattery" Width="8" Height="8" Fill="#5AD1FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
-      <Border x:Name="SegDevices" Height="50" Margin="2" Background="Transparent" CornerRadius="7" ToolTip="设备">
+      <Border x:Name="SegDevices" Height="50" Margin="2" Background="Transparent" CornerRadius="7">
         <Ellipse x:Name="DotDevices" Width="8" Height="8" Fill="#A78BFA" HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
-      <Border x:Name="SegDsh" Height="50" Margin="2" Background="Transparent" CornerRadius="7" ToolTip="DSH 会话">
+      <Border x:Name="SegDsh" Height="50" Margin="2" Background="Transparent" CornerRadius="7">
         <Ellipse x:Name="DotDsh" Width="8" Height="8" Fill="#4ADE80" HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
     </StackPanel>
